@@ -246,7 +246,31 @@ window.__ModuleLoader__.load({
         return precise
       }
 
-      const scheduleSettle = (element) => {
+      /** Scroll the visible scrollport so the centre of the quoted range is at its centre. */
+      const centerRange = (element, range, behavior, tolerance = 0) => {
+        if (range === null) return false
+        let rect = null
+        try { if (typeof range.getBoundingClientRect === 'function') rect = range.getBoundingClientRect() } catch { rect = null }
+        if (rect === null || (rect.height <= 0 && rect.width <= 0)) return false
+        let scroller = null
+        try { scroller = element.closest('[data-conversation-scroll]') } catch { scroller = null }
+        if (scroller === null) return false
+        let host = null
+        try { host = scroller.getBoundingClientRect() } catch { host = null }
+        if (host === null || host.height <= 0) return false
+        const rangeCenter = rect.top + rect.height / 2
+        const viewCenter = host.top + host.height / 2
+        const offset = rangeCenter - viewCenter
+        if (Math.abs(offset) <= tolerance) return true
+        const top = scroller.scrollTop + offset
+        try {
+          if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top, behavior })
+          else scroller.scrollTop = top
+        } catch { scroller.scrollTop = top }
+        return true
+      }
+
+      const scheduleSettle = (element, range) => {
         cancelSettle()
         const intents = ['wheel', 'touchstart', 'pointerdown', 'keydown']
         const cancelOnInput = () => cancelSettle()
@@ -256,7 +280,9 @@ window.__ModuleLoader__.load({
         }
         for (const delay of [150, 400, 800, 1300, 1900, 2600]) {
           settleTimers.push(setTimeout(() => {
-            if (disposed || isInView(win, element)) return
+            if (disposed) return
+            if (centerRange(element, range, 'auto', 2)) return
+            if (isInView(win, element)) return
             try {
               element.scrollIntoView({ block: 'center', behavior: 'auto' })
             } catch { /* best effort */ }
@@ -265,7 +291,7 @@ window.__ModuleLoader__.load({
         settleTimers.push(setTimeout(cancelSettle, 3000))
       }
 
-      const scrollToElement = (element) => {
+      const scrollToElement = (element, range) => {
         let reduce = false
         try {
           reduce = typeof win.matchMedia === 'function'
@@ -278,12 +304,14 @@ window.__ModuleLoader__.load({
             scroller.dispatchEvent(new win.WheelEvent('wheel', { deltaY: 0, bubbles: true, cancelable: true }))
           }
         } catch { /* best effort */ }
-        try {
-          element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
-        } catch {
-          try { element.scrollIntoView() } catch { /* ignore */ }
+        if (!centerRange(element, range, 'auto')) {
+          try {
+            element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
+          } catch {
+            try { element.scrollIntoView() } catch { /* ignore */ }
+          }
         }
-        scheduleSettle(element)
+        scheduleSettle(element, range)
       }
 
       /** Candidate message nodes, in document order. */
@@ -384,7 +412,7 @@ window.__ModuleLoader__.load({
           return
         }
         const range = findQuoteRange(win, source, flatQuote)
-        scrollToElement(source)
+        scrollToElement(source, range)
         const precise = applyMark(source, range)
         if (!precise) showToast(uiText('已定位到原文消息，但没能精确高亮被引用的文字。', 'Located the source message, but could not precisely highlight the quoted text.'))
       }

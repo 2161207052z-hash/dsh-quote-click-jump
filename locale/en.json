@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Quote jump to source",
-    "description": "Click a blue quote preview in a sent message to scroll back to the message it quoted and highlight the quoted text; also handles @xlennart/dsh-side-chat 「主对话选文」 quotes. Supports native quotes in sent messages only; a source that is collapsed or not loaded shows a not-found notice."
+    "description": "Click a blue quote preview in a sent message to scroll back to the message it quoted and centre-highlight the quoted text; also handles @xlennart/dsh-side-chat 「主对话选文」 quotes. Supports native quotes in sent messages only; a source that is collapsed or not loaded shows a not-found notice."
   }
 }

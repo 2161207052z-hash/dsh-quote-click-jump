@@ -48,6 +48,14 @@ win.CSS = win.CSS || {}
 win.CSS.highlights = new Map()
 win.Highlight = class Highlight { constructor(...ranges) { this.ranges = ranges } }
 
+// Make the highlighted range measure at the lower part of a 1000px scrollport; centring should
+// put its middle (710) at the scrollport middle (500) => scrollTop 210.
+const scrollport = win.document.querySelector('[data-conversation-scroll]')
+scrollport.getBoundingClientRect = () => ({ top: 0, height: 1000, bottom: 1000, left: 0, right: 500, width: 500 })
+const scrollCalls = []
+scrollport.scrollTo = function (options) { scrollCalls.push(options); this.scrollTop = options.top }
+win.Range.prototype.getBoundingClientRect = () => ({ top: 700, height: 20, bottom: 720, left: 0, right: 100, width: 100 })
+
 const cleanups = []
 const ctx = {
   effect(fn) { const dispose = fn(); cleanups.push(dispose); return dispose },
@@ -62,7 +70,8 @@ function check(name, ok, extra = '') { if (ok) { passed++; console.log('PASS', n
 
 const preview = previews[0]
 preview.querySelector('[data-quote-preview-text]').dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }))
-check('click scrolls the source message', scrolled === win.document.querySelector('[data-chat-node-key="k1"]'), String(scrolled?.getAttribute('data-chat-node-key')))
+check('click centres the highlighted range in the scrollport',
+  scrollCalls.length === 1 && Math.abs(scrollCalls[0].top - 210) < 0.01, JSON.stringify(scrollCalls[0]))
 check('precise CSS highlight set', win.CSS.highlights.has('dsh-quote-click-jump-highlight'))
 const hl = win.CSS.highlights.get('dsh-quote-click-jump-highlight')
 const highlighted = hl && hl.ranges && hl.ranges[0] ? hl.ranges[0].toString() : ''
@@ -74,15 +83,15 @@ check('quote preview is exposed as a keyboard button',
 win.document.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true }))
 check('pointerdown clears the previous highlight', !win.CSS.highlights.has('dsh-quote-click-jump-highlight'))
 
-scrolled = null
+scrollCalls.length = 0
 preview.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-check('Enter activates the quote jump', scrolled === win.document.querySelector('[data-chat-node-key="k1"]')
+check('Enter activates the quote jump', scrollCalls.length === 1
   && win.CSS.highlights.has('dsh-quote-click-jump-highlight'))
 
 win.CSS.highlights.clear()
-scrolled = null
+scrollCalls.length = 0
 previews[1].dispatchEvent(new win.MouseEvent('click', { bubbles: true, cancelable: true }))
-check('unmatched quote does not scroll', scrolled === null)
+check('unmatched quote does not scroll', scrollCalls.length === 0)
 check('unmatched quote sets no highlight', !win.CSS.highlights.has('dsh-quote-click-jump-highlight'))
 
 check('disposer defined', typeof win.__dshQuoteClickJumpDispose === 'function')
