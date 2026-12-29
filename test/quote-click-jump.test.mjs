@@ -67,6 +67,17 @@ check('precise CSS highlight set', win.CSS.highlights.has('dsh-quote-click-jump-
 const hl = win.CSS.highlights.get('dsh-quote-click-jump-highlight')
 const highlighted = hl && hl.ranges && hl.ranges[0] ? hl.ranges[0].toString() : ''
 check('highlight range is only the quoted text', highlighted.includes('谁指它') && highlighted.includes('ASSUME CS:CODES'), JSON.stringify(highlighted.slice(0, 120)))
+check('quote preview is exposed as a keyboard button',
+  preview.getAttribute('role') === 'button' && preview.getAttribute('tabindex') === '0'
+  && (preview.getAttribute('aria-label') || '') !== '')
+
+win.document.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true }))
+check('pointerdown clears the previous highlight', !win.CSS.highlights.has('dsh-quote-click-jump-highlight'))
+
+scrolled = null
+preview.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+check('Enter activates the quote jump', scrolled === win.document.querySelector('[data-chat-node-key="k1"]')
+  && win.CSS.highlights.has('dsh-quote-click-jump-highlight'))
 
 win.CSS.highlights.clear()
 scrolled = null

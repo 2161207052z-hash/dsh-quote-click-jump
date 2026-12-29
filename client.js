@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({
     const HIGHLIGHT_NAME = 'dsh-quote-click-jump-highlight'
     const FLASH_ATTRIBUTE = 'data-dsh-quote-click-jump-flash'
     const STYLE_ATTRIBUTE = 'data-dsh-quote-click-jump-style'
+    const ENHANCED_ATTRIBUTE = 'data-dsh-quote-click-jump-enhanced'
     const TOAST_CLASS = 'dsh-quote-click-jump-toast'
     const WORD_CHAR = /[\p{L}\p{N}]/u
 
@@ -42,13 +43,18 @@ window.__ModuleLoader__.load({
     text-underline-offset: 2px;
   }
 }
+[data-chat-node-key] [data-quote-preview]:not([data-removable]):focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #5b7cfa);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 ::highlight(${HIGHLIGHT_NAME}) {
   background-color: rgba(91, 124, 250, 0.30);
-  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #5b7cfa)) 28%, transparent);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #5b7cfa) 28%, transparent);
   color: inherit;
 }
 [${FLASH_ATTRIBUTE}] {
-  outline: 2px solid var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #5b7cfa));
+  outline: 2px solid var(--dsw-alias-state-business-primary, #5b7cfa);
   outline-offset: 4px;
   border-radius: 6px;
 }
@@ -193,6 +199,12 @@ window.__ModuleLoader__.load({
       let activeElement = null
       let settleTimers = []
       let settleCleanup = null
+      let enhanceTimer = 0
+      let observer = null
+
+      const uiText = (zh, en) => /^zh/i.test(String((win.navigator && win.navigator.language) || ''))
+        ? zh
+        : en
 
       const style = doc.createElement('style')
       style.setAttribute('data-plugin', PLUGIN_ID)
@@ -216,7 +228,7 @@ window.__ModuleLoader__.load({
 
       const armMarkTimer = () => {
         if (clearTimer) clearTimeout(clearTimer)
-        clearTimer = setTimeout(() => { clearTimer = 0; clearMark() }, 3200)
+        clearTimer = setTimeout(() => { clearTimer = 0; clearMark() }, 8000)
       }
 
       const applyMark = (element, range) => {
@@ -304,6 +316,26 @@ window.__ModuleLoader__.load({
         return null
       }
 
+      /** Make one sent quote preview keyboard reachable and give it a hover hint. */
+      const enhancePreview = (preview) => {
+        if (preview.hasAttribute(ENHANCED_ATTRIBUTE)) return
+        if (preview.hasAttribute('data-removable')) return
+        if (preview.closest('[data-composer-quote], [data-composer-card]')) return
+        preview.setAttribute(ENHANCED_ATTRIBUTE, '')
+        preview.setAttribute('role', 'button')
+        preview.setAttribute('tabindex', '0')
+        const label = uiText('点击跳回引用的原文', 'Click to jump to the quoted source')
+        preview.setAttribute('aria-label', label)
+        preview.setAttribute('title', label)
+      }
+      const enhanceAll = () => {
+        for (const preview of doc.querySelectorAll('[data-chat-node-key] [data-quote-preview]')) enhancePreview(preview)
+      }
+      const scheduleEnhance = () => {
+        if (disposed || enhanceTimer) return
+        enhanceTimer = setTimeout(() => { enhanceTimer = 0; enhanceAll() }, 80)
+      }
+
       const onClick = (event) => {
         if (disposed) return
         if (typeof event.button === 'number' && event.button !== 0) return
@@ -331,21 +363,54 @@ window.__ModuleLoader__.load({
 
         const source = findSource(clickedMessage, flatQuote)
         if (!source) {
-          showToast('未找到这段引用的原文（可能被折叠或尚未加载）。')
+          showToast(uiText('未找到这段引用的原文（可能被折叠或尚未加载）。', 'Could not find the quoted text. It may be collapsed or not loaded yet.'))
           return
         }
         const range = findQuoteRange(win, source, flatQuote)
         scrollToElement(source)
         const precise = applyMark(source, range)
-        if (!precise) showToast('已定位到原文消息，但没能精确高亮被引用的文字。')
+        if (!precise) showToast(uiText('已定位到原文消息，但没能精确高亮被引用的文字。', 'Located the source message, but could not precisely highlight the quoted text.'))
       }
 
+      const onKeyDown = (event) => {
+        if (disposed) return
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        const target = event.target
+        if (!target || typeof target.closest !== 'function') return
+        const preview = target.closest('[data-quote-preview]')
+        if (!preview || !preview.hasAttribute(ENHANCED_ATTRIBUTE)) return
+        event.preventDefault()
+        event.stopPropagation()
+        preview.click()
+      }
+
+      // A new reader gesture clears the previous highlight; the next click sets a new one.
+      const onAnyInput = (event) => {
+        if (!activeElement) return
+        if (event && event.type === 'keydown' && event.target && typeof event.target.closest === 'function'
+          && event.target.closest('[data-quote-preview]')) return
+        clearMark()
+      }
+      const inputTypes = ['pointerdown', 'wheel', 'touchstart', 'keydown']
+
       doc.addEventListener('click', onClick, true)
+      doc.addEventListener('keydown', onKeyDown, true)
+      for (const type of inputTypes) doc.addEventListener(type, onAnyInput, true)
+
+      if (typeof win.MutationObserver === 'function') {
+        observer = new win.MutationObserver(scheduleEnhance)
+        try { observer.observe(doc.body || doc.documentElement, { childList: true, subtree: true }) } catch { observer = null }
+      }
+      enhanceAll()
 
       const dispose = () => {
         if (disposed) return
         disposed = true
         doc.removeEventListener('click', onClick, true)
+        doc.removeEventListener('keydown', onKeyDown, true)
+        for (const type of inputTypes) doc.removeEventListener(type, onAnyInput, true)
+        if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = 0 }
+        if (observer) { try { observer.disconnect() } catch { /* already gone */ } }
         cancelSettle()
         clearMark()
         if (toastState.timer) { clearTimeout(toastState.timer); toastState.timer = 0; toastState.text = null; notifyToast() }
