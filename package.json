@@ -1,0 +1,52 @@
+{
+  "name": "dsh-quote-click-jump",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Click a blue quote preview in a sent message to jump back to its source message and highlight the quoted text.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/2161207052z-hash/dsh-quote-click-jump.git"
+  },
+  "scripts": {
+    "test": "node test/quote-click-jump.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
+  }
+}

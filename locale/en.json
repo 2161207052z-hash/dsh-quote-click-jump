@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Quote click jump",
+    "description": "Click a blue quote preview in a sent message to scroll back to the message it quoted and highlight the quoted text. Supports native quotes in sent messages only; a source that is collapsed or not loaded shows a not-found notice."
+  }
+}

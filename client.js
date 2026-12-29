@@ -1,0 +1,372 @@
+/**
+ * dsh-quote-click-jump — click a blue quote preview in a sent message and jump
+ * back to the source message, highlighting only the quoted text.
+ *
+ * The matching is done against the text currently rendered in the Chat flow:
+ * the quote preview stores the Markdown source of the selection, while the
+ * source message is rendered Markdown. Both sides are reduced to their
+ * letters and digits before comparison, so formatting markers and whitespace
+ * do not prevent a match. No Host service, network request, or storage is used.
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-quote-click-jump',
+  factory(require) {
+    'use strict'
+
+    const React = require('react')
+    const PLUGIN_ID = 'dsh-quote-click-jump'
+    const HIGHLIGHT_NAME = 'dsh-quote-click-jump-highlight'
+    const FLASH_ATTRIBUTE = 'data-dsh-quote-click-jump-flash'
+    const STYLE_ATTRIBUTE = 'data-dsh-quote-click-jump-style'
+    const TOAST_CLASS = 'dsh-quote-click-jump-toast'
+    const WORD_CHAR = /[\p{L}\p{N}]/u
+
+    const BLOCK_TAGS = new Set([
+      'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DETAILS', 'DIV', 'DL', 'DT',
+      'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4',
+      'H5', 'H6', 'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION',
+      'SUMMARY', 'TABLE', 'TBODY', 'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL',
+    ])
+
+    const SKIP_SELECTOR = [
+      'button', 'input', 'textarea', 'select', 'option', 'script', 'style', 'noscript', 'template',
+      '[hidden]', '[aria-hidden="true"]:not(.katex-html)', '.katex-mathml', '.sr-only',
+      '[data-text-interaction-exclude]', '[data-turn-process-hidden]',
+    ].join(', ')
+
+    const STYLE = `
+[data-chat-node-key] [data-quote-preview]:not([data-removable]) { cursor: pointer; }
+@media (hover: hover) {
+  [data-chat-node-key] [data-quote-preview]:not([data-removable]):hover [data-quote-preview-text] {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+::highlight(${HIGHLIGHT_NAME}) {
+  background-color: rgba(91, 124, 250, 0.30);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #5b7cfa)) 28%, transparent);
+  color: inherit;
+}
+[${FLASH_ATTRIBUTE}] {
+  outline: 2px solid var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #5b7cfa));
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.${TOAST_CLASS} {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  z-index: 10080;
+  transform: translateX(-50%);
+  max-width: min(90vw, 460px);
+  padding: 8px 14px;
+  border: 1px solid var(--dsw-alias-border-l2, #3a3a4a);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-overlay, #24242f);
+  color: var(--dsw-alias-label-primary, #e8e8ee);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+`
+
+    /** Reduce text to its Unicode letters and digits for formatting-insensitive comparison. */
+    function flattenText(text) {
+      let out = ''
+      for (const ch of String(text || '')) if (WORD_CHAR.test(ch)) out += ch
+      return out
+    }
+
+    /** Walk visible text under one message node and retain a map back to each text-node offset. */
+    function projectText(root, win) {
+      const chars = []
+      const map = []
+      const push = (ch, entry) => { chars.push(ch); map.push(entry) }
+      const isSkipped = (el) => {
+        try { if (el.matches(SKIP_SELECTOR)) return true } catch { /* ignore invalid selector in a degraded doc */ }
+        try {
+          const style = win.getComputedStyle(el)
+          if (style.display === 'none' || style.visibility === 'hidden') return true
+        } catch { /* best effort */ }
+        return false
+      }
+      const visit = (node) => {
+        if (node.nodeType === 3) {
+          const text = node.nodeValue || ''
+          for (let i = 0; i < text.length; i++) push(text.charAt(i), { node, offset: i })
+          return
+        }
+        if (node.nodeType !== 1) return
+        if (node !== root && isSkipped(node)) return
+        if (node.tagName === 'BR') { push('\n', null); return }
+        const block = BLOCK_TAGS.has(node.tagName)
+        if (block) push('\n', null)
+        for (const child of node.childNodes) visit(child)
+        if (block) push('\n', null)
+      }
+      visit(root)
+      return { chars, map }
+    }
+
+    /** Flatten a projection while retaining the raw character index of every kept character. */
+    function flattenProjection(projection) {
+      let text = ''
+      const map = []
+      for (let i = 0; i < projection.chars.length; i++) {
+        const ch = projection.chars[i]
+        if (WORD_CHAR.test(ch)) { text += ch; map.push(i) }
+      }
+      return { text, map }
+    }
+
+    /**
+     * Build a DOM Range for the quoted text inside one candidate message.
+     * @returns {Range | null}
+     */
+    function findQuoteRange(win, candidate, flatQuote) {
+      const doc = win.document
+      const projection = projectText(candidate, win)
+      const flat = flattenProjection(projection)
+      const at = flat.text.indexOf(flatQuote)
+      if (at < 0) return null
+      const startEntry = projection.map[flat.map[at]]
+      const endEntry = projection.map[flat.map[at + flatQuote.length - 1]]
+      if (!startEntry || !endEntry) return null
+      try {
+        const range = doc.createRange()
+        range.setStart(startEntry.node, startEntry.offset)
+        range.setEnd(endEntry.node, endEntry.offset + 1)
+        if (flattenText(range.toString()) !== flatQuote) return null
+        return range
+      } catch {
+        return null
+      }
+    }
+
+    function isInView(win, element) {
+      try {
+        const rect = element.getBoundingClientRect()
+        const height = win.innerHeight || win.document.documentElement.clientHeight || 0
+        const width = win.innerWidth || win.document.documentElement.clientWidth || 0
+        return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < height
+          && rect.right > 0 && rect.left < width
+      } catch { return true }
+    }
+
+    // --- Tiny toast store shared with the shell.overlay slot component -------------------------
+    const toastState = { text: null, timer: 0 }
+    const toastListeners = new Set()
+    const notifyToast = () => { for (const listener of [...toastListeners]) listener() }
+    function showToast(text) {
+      toastState.text = text
+      if (toastState.timer) clearTimeout(toastState.timer)
+      toastState.timer = setTimeout(() => {
+        toastState.timer = 0
+        toastState.text = null
+        notifyToast()
+      }, 2600)
+      notifyToast()
+    }
+    function ToastLayer() {
+      const [, setRevision] = React.useState(0)
+      React.useEffect(() => {
+        const listener = () => setRevision((n) => n + 1)
+        toastListeners.add(listener)
+        return () => { toastListeners.delete(listener) }
+      }, [])
+      if (toastState.text === null) return null
+      return React.createElement('div', { className: TOAST_CLASS, role: 'status' }, toastState.text)
+    }
+
+    /**
+     * Install the browser integration for one Window.
+     * Idempotent; returns a disposer that removes every listener and DOM effect.
+     */
+    function install(win) {
+      if (!win || !win.document) return () => {}
+      const doc = win.document
+      if (typeof win.__dshQuoteClickJumpDispose === 'function') return win.__dshQuoteClickJumpDispose
+
+      let disposed = false
+      let clearTimer = 0
+      let activeElement = null
+      let settleTimers = []
+      let settleCleanup = null
+
+      const style = doc.createElement('style')
+      style.setAttribute('data-plugin', PLUGIN_ID)
+      style.setAttribute('data-plugin-css', PLUGIN_ID + '/style')
+      style.setAttribute(STYLE_ATTRIBUTE, '')
+      style.textContent = STYLE
+      ;(doc.head || doc.documentElement).appendChild(style)
+
+      const cancelSettle = () => {
+        for (const timer of settleTimers) clearTimeout(timer)
+        settleTimers = []
+        if (settleCleanup) { settleCleanup(); settleCleanup = null }
+      }
+
+      const clearMark = () => {
+        if (clearTimer) { clearTimeout(clearTimer); clearTimer = 0 }
+        try { if (win.CSS && win.CSS.highlights) win.CSS.highlights.delete(HIGHLIGHT_NAME) } catch { /* best effort */ }
+        if (activeElement) activeElement.removeAttribute(FLASH_ATTRIBUTE)
+        activeElement = null
+      }
+
+      const armMarkTimer = () => {
+        if (clearTimer) clearTimeout(clearTimer)
+        clearTimer = setTimeout(() => { clearTimer = 0; clearMark() }, 3200)
+      }
+
+      const applyMark = (element, range) => {
+        clearMark()
+        let precise = false
+        if (range !== null && win.CSS && win.CSS.highlights && typeof win.Highlight === 'function') {
+          try {
+            win.CSS.highlights.set(HIGHLIGHT_NAME, new win.Highlight(range))
+            precise = true
+          } catch { precise = false }
+        }
+        if (!precise) element.setAttribute(FLASH_ATTRIBUTE, '')
+        activeElement = element
+        armMarkTimer()
+        return precise
+      }
+
+      const scheduleSettle = (element) => {
+        cancelSettle()
+        const intents = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+        const cancelOnInput = () => cancelSettle()
+        for (const type of intents) doc.addEventListener(type, cancelOnInput, true)
+        settleCleanup = () => {
+          for (const type of intents) doc.removeEventListener(type, cancelOnInput, true)
+        }
+        for (const delay of [150, 400, 800, 1300, 1900, 2600]) {
+          settleTimers.push(setTimeout(() => {
+            if (disposed || isInView(win, element)) return
+            try {
+              element.scrollIntoView({ block: 'center', behavior: 'auto' })
+            } catch { /* best effort */ }
+          }, delay))
+        }
+        settleTimers.push(setTimeout(cancelSettle, 3000))
+      }
+
+      const scrollToElement = (element) => {
+        let reduce = false
+        try {
+          reduce = typeof win.matchMedia === 'function'
+            && win.matchMedia('(prefers-reduced-motion: reduce)').matches
+        } catch { reduce = false }
+        // Tell DSH's scroll policy this is a reader intent so the tail-follow does not snap back.
+        try {
+          const scroller = element.closest('[data-conversation-scroll]')
+          if (scroller && typeof win.WheelEvent === 'function') {
+            scroller.dispatchEvent(new win.WheelEvent('wheel', { deltaY: 0, bubbles: true, cancelable: true }))
+          }
+        } catch { /* best effort */ }
+        try {
+          element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
+        } catch {
+          try { element.scrollIntoView() } catch { /* ignore */ }
+        }
+        scheduleSettle(element)
+      }
+
+      /** Candidate message nodes, in document order. */
+      const allMessageNodes = () => Array.from(doc.querySelectorAll('[data-chat-node-key]'))
+
+      const candidateMatches = (element, flatQuote) => {
+        try {
+          if (element.getClientRects().length === 0) return false
+          const text = typeof element.innerText === 'string' ? element.innerText : (element.textContent || '')
+          return flattenText(text).includes(flatQuote)
+        } catch { return false }
+      }
+
+      /** Search the nearest preceding message first, then later messages as a fallback. */
+      const findSource = (clickedMessage, flatQuote) => {
+        const all = allMessageNodes()
+        const clickedIndex = all.indexOf(clickedMessage)
+        if (clickedIndex >= 0) {
+          for (let i = clickedIndex - 1; i >= 0; i--) {
+            if (candidateMatches(all[i], flatQuote)) return all[i]
+          }
+          for (let i = clickedIndex + 1; i < all.length; i++) {
+            if (candidateMatches(all[i], flatQuote)) return all[i]
+          }
+        } else {
+          for (const element of all) {
+            if (element !== clickedMessage && candidateMatches(element, flatQuote)) return element
+          }
+        }
+        return null
+      }
+
+      const onClick = (event) => {
+        if (disposed) return
+        if (typeof event.button === 'number' && event.button !== 0) return
+        const target = event.target
+        if (!target || typeof target.closest !== 'function') return
+        const preview = target.closest('[data-quote-preview]')
+        if (!preview) return
+        // Composer quotes are editable and have their own removal control; only sent quote previews are ours.
+        if (preview.hasAttribute('data-removable')) return
+        if (preview.closest('[data-composer-quote], [data-composer-card]')) return
+        const clickedMessage = preview.closest('[data-chat-node-key]')
+        if (!clickedMessage) return
+        const textEl = preview.querySelector('[data-quote-preview-text]')
+        const quote = textEl ? (textEl.textContent || '') : ''
+        const flatQuote = flattenText(quote)
+        if (!flatQuote) return
+        // Do not hijack a drag selection that ends in the quote.
+        try {
+          const selection = win.getSelection()
+          if (selection && !selection.isCollapsed && selection.rangeCount > 0) return
+        } catch { /* ignore */ }
+
+        event.preventDefault()
+        event.stopPropagation()
+
+        const source = findSource(clickedMessage, flatQuote)
+        if (!source) {
+          showToast('未找到这段引用的原文（可能被折叠或尚未加载）。')
+          return
+        }
+        const range = findQuoteRange(win, source, flatQuote)
+        scrollToElement(source)
+        const precise = applyMark(source, range)
+        if (!precise) showToast('已定位到原文消息，但没能精确高亮被引用的文字。')
+      }
+
+      doc.addEventListener('click', onClick, true)
+
+      const dispose = () => {
+        if (disposed) return
+        disposed = true
+        doc.removeEventListener('click', onClick, true)
+        cancelSettle()
+        clearMark()
+        if (toastState.timer) { clearTimeout(toastState.timer); toastState.timer = 0; toastState.text = null; notifyToast() }
+        style.remove()
+        if (win.__dshQuoteClickJumpDispose === dispose) delete win.__dshQuoteClickJumpDispose
+      }
+      win.__dshQuoteClickJumpDispose = dispose
+      return dispose
+    }
+
+    const name = 'quote-click-jump'
+    const inject = ['slots']
+
+    function apply(ctx) {
+      if (typeof window === 'undefined') return
+      ctx.effect(() => install(window), 'quote-click-jump: document integration')
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay', id: 'dsh-quote-click-jump-toast', order: 1000,
+      }, ToastLayer))
+    }
+
+    return { name, inject, apply }
+  },
+})
