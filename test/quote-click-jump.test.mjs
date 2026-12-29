@@ -89,5 +89,61 @@ check('disposer defined', typeof win.__dshQuoteClickJumpDispose === 'function')
 for (const d of cleanups) { try { d() } catch {} }
 check('disposer clears the DOM integration', typeof win.__dshQuoteClickJumpDispose !== 'function')
 
+// --- cross-column quote from @xlennart/dsh-side-chat: "> 主对话选文" prefix + main-column scope ---
+const sideHtml = `<!doctype html><html><body>
+  <div class="dsh-sc-root" data-side-chat-layout="split">
+    <section data-side-chat-main>
+      <div data-chat-node-key="m1" data-chat-flow-kind="assistant-step" data-chat-turn="1">
+        <div data-text-interaction-source>
+          <p>RCR AX,1：带进位的循环右移。它把 AX 的最低位送进 CF，同时把原来的 CF 移到最高位。</p>
+        </div>
+      </div>
+    </section>
+    <section data-side-chat-side>
+      <div data-chat-node-key="s0" data-chat-flow-kind="assistant-step" data-chat-turn="1">
+        <div data-text-interaction-source>
+          <p>RCR AX,1：带进位的循环右移。它把 AX 的最低位送进 CF，同时把原来的 CF 移到最高位。</p>
+        </div>
+      </div>
+      <div data-chat-node-key="s1" data-chat-flow-kind="user" data-chat-turn="2">
+        <div data-message-bubble data-text-interaction-source>
+          <span data-quote-preview=""><span data-quote-preview-text="">主对话选文
+
+RCR AX,1：带进位的循环右移。它把 AX 的最低位送进 CF，同时把原来的 CF 移到最高位。</span></span>
+          <p>RCR是带循环的右移，那么 1 是什么意思</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</body></html>`
+const dom2 = new JSDOM(sideHtml, { url: 'http://localhost/' })
+const win2 = dom2.window
+let def2 = null
+win2.__ModuleLoader__ = { load(d) { def2 = d } }
+new Function('window', src)(win2)
+const mod2 = def2.factory(() => fakeReact)
+win2.HTMLElement.prototype.getBoundingClientRect = function () { return rect }
+win2.HTMLElement.prototype.getClientRects = function () { return [rect] }
+let scrolled2 = null
+win2.HTMLElement.prototype.scrollIntoView = function () { scrolled2 = this }
+win2.getSelection = () => ({ isCollapsed: true, rangeCount: 0 })
+win2.CSS = win2.CSS || {}
+win2.CSS.highlights = new Map()
+win2.Highlight = class Highlight { constructor(...ranges) { this.ranges = ranges } }
+const cleanups2 = []
+mod2.apply({
+  effect(fn) { const dispose = fn(); cleanups2.push(dispose); return dispose },
+  slots: { inject(_key, cb) { return cb() }, register() { return () => {} } },
+})
+const sidePreview = win2.document.querySelector('[data-quote-preview]')
+sidePreview.querySelector('[data-quote-preview-text]').dispatchEvent(new win2.MouseEvent('click', { bubbles: true, cancelable: true }))
+check('side-chat 主对话选文 quote jumps to the main-column message',
+  scrolled2 === win2.document.querySelector('[data-side-chat-main] [data-chat-node-key="m1"]'),
+  String(scrolled2?.getAttribute('data-chat-node-key')))
+const sideHl = win2.CSS.highlights.get('dsh-quote-click-jump-highlight')
+check('side-chat main quote highlights the main-column text',
+  sideHl && sideHl.ranges[0].toString().includes('带进位的循环右移'))
+for (const d of cleanups2) { try { d() } catch {} }
+
 console.log(`RESULT ${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

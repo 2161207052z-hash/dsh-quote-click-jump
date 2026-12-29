@@ -298,8 +298,17 @@ window.__ModuleLoader__.load({
       }
 
       /** Search the nearest preceding message first, then later messages as a fallback. */
-      const findSource = (clickedMessage, flatQuote) => {
-        const all = allMessageNodes()
+      const findSource = (clickedMessage, flatQuote, fromMain) => {
+        // The side-chat plugin puts the main and side conversations in two columns of the same
+        // document. Stay inside the clicked conversation; a 主对话选文 quote targets the main column.
+        const clickedSide = clickedMessage.closest('[data-side-chat-side]')
+        const clickedMain = clickedMessage.closest('[data-side-chat-main]')
+        const mainRoot = doc.querySelector('[data-side-chat-main]')
+        let scope = null
+        if (clickedSide) scope = fromMain ? mainRoot : clickedSide
+        else if (clickedMain) scope = clickedMain
+        else if (fromMain) scope = mainRoot ?? doc
+        const all = scope ? Array.from(scope.querySelectorAll('[data-chat-node-key]')) : allMessageNodes()
         const clickedIndex = all.indexOf(clickedMessage)
         if (clickedIndex >= 0) {
           for (let i = clickedIndex - 1; i >= 0; i--) {
@@ -350,8 +359,16 @@ window.__ModuleLoader__.load({
         if (!clickedMessage) return
         const textEl = preview.querySelector('[data-quote-preview-text]')
         const quote = textEl ? (textEl.textContent || '') : ''
-        const flatQuote = flattenText(quote)
+        let flatQuote = flattenText(quote)
         if (!flatQuote) return
+        // @xlennart/dsh-side-chat serializes a main-conversation quote as "> 主对话选文\n>\n> text".
+        // The label is not part of the quoted source, so drop it before matching.
+        let fromMain = false
+        if (flatQuote.startsWith('主对话选文')) {
+          fromMain = true
+          flatQuote = flatQuote.slice('主对话选文'.length)
+          if (!flatQuote) return
+        }
         // Do not hijack a drag selection that ends in the quote.
         try {
           const selection = win.getSelection()
@@ -361,7 +378,7 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         event.stopPropagation()
 
-        const source = findSource(clickedMessage, flatQuote)
+        const source = findSource(clickedMessage, flatQuote, fromMain)
         if (!source) {
           showToast(uiText('未找到这段引用的原文（可能被折叠或尚未加载）。', 'Could not find the quoted text. It may be collapsed or not loaded yet.'))
           return
