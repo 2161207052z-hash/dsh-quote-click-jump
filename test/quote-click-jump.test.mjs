@@ -154,5 +154,48 @@ check('side-chat main quote highlights the main-column text',
   sideHl && sideHl.ranges[0].toString().includes('带进位的循环右移'))
 for (const d of cleanups2) { try { d() } catch {} }
 
+// --- KaTeX/selection-style quote: MathML + rendered HTML appear twice in the quoted text ---
+const thetaK = '<span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>𝜃</mi><mi>𝑖</mi></mrow><annotation encoding="application/x-tex">\\theta_i</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span>θ</span><span>i</span></span></span>'
+const wpK = '<span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>𝑊</mi><mi>𝑃</mi></mrow><annotation encoding="application/x-tex">{}^W P</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span>W</span><span>P</span></span></span>'
+const mathHtml = `<!doctype html><html><body>
+  <div data-conversation-scroll>
+    <div data-chat-node-key="m1" data-chat-flow-kind="assistant-step" data-chat-turn="1">
+      <div data-text-interaction-source>
+        <p>已知 ${thetaK} → 求 ${wpK}</p>
+      </div>
+    </div>
+    <div data-chat-node-key="m2" data-chat-flow-kind="user" data-chat-turn="2">
+      <div data-message-bubble data-text-interaction-source>
+        <span data-quote-preview=""><span data-quote-preview-text="">主对话选文
+
+已知 𝜃𝑖θi → 求 𝑊𝑃WP</span></span>
+      </div>
+    </div>
+  </div>
+</body></html>`
+const dom3 = new JSDOM(mathHtml, { url: 'http://localhost/' })
+const win3 = dom3.window
+let def3 = null
+win3.__ModuleLoader__ = { load(d) { def3 = d } }
+new Function('window', src)(win3)
+const mod3 = def3.factory(() => fakeReact)
+win3.HTMLElement.prototype.getBoundingClientRect = function () { return rect }
+win3.HTMLElement.prototype.getClientRects = function () { return [rect] }
+let scrolled3 = null
+win3.HTMLElement.prototype.scrollIntoView = function () { scrolled3 = this }
+win3.getSelection = () => ({ isCollapsed: true, rangeCount: 0 })
+win3.CSS = win3.CSS || {}
+win3.CSS.highlights = new Map()
+win3.Highlight = class Highlight { constructor(...ranges) { this.ranges = ranges } }
+const cleanups3 = []
+mod3.apply({
+  effect(fn) { const dispose = fn(); cleanups3.push(dispose); return dispose },
+  slots: { inject(_key, cb) { return cb() }, register() { return () => {} } },
+})
+win3.document.querySelector('[data-quote-preview-text]').dispatchEvent(new win3.MouseEvent('click', { bubbles: true, cancelable: true }))
+check('KaTeX selection quote finds the source message', scrolled3 === win3.document.querySelector('[data-chat-node-key="m1"]'))
+check('KaTeX selection quote sets a precise highlight', win3.CSS.highlights.has('dsh-quote-click-jump-highlight'))
+for (const d of cleanups3) { try { d() } catch {} }
+
 console.log(`RESULT ${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

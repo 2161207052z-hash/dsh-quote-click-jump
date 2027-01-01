@@ -1,6 +1,6 @@
 {
   "name": "dsh-quote-click-jump",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Click a blue quote preview in a sent message to jump back to its source message and highlight the quoted text.",
   "license": "MIT",

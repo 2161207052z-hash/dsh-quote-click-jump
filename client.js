@@ -29,9 +29,9 @@ window.__ModuleLoader__.load({
       'SUMMARY', 'TABLE', 'TBODY', 'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL',
     ])
 
-    const SKIP_SELECTOR = [
+    const BASE_SKIP_SELECTOR = [
       'button', 'input', 'textarea', 'select', 'option', 'script', 'style', 'noscript', 'template',
-      '[hidden]', '[aria-hidden="true"]:not(.katex-html)', '.katex-mathml', '.sr-only',
+      '[hidden]', '.sr-only',
       '[data-text-interaction-exclude]', '[data-turn-process-hidden]',
     ].join(', ')
 
@@ -80,17 +80,33 @@ window.__ModuleLoader__.load({
     /** Reduce text to its Unicode letters and digits for formatting-insensitive comparison. */
     function flattenText(text) {
       let out = ''
-      for (const ch of String(text || '')) if (WORD_CHAR.test(ch)) out += ch
+      for (const ch of String(text || '').normalize('NFKC')) if (WORD_CHAR.test(ch)) out += ch
       return out
     }
 
-    /** Walk visible text under one message node and retain a map back to each text-node offset. */
-    function projectText(root, win) {
+    /**
+     * Walk text under one message node and retain a map back to each text-node offset.
+     * mathMode selects how KaTeX's two representations are treated:
+     * - visible: rendered `.katex-html` only (what the reader sees);
+     * - selection: `.katex-mathml` without annotation + `.katex-html` (Selection.toString());
+     * - tex: the complete mathml including its TeX annotation + `.katex-html`.
+     */
+    function projectText(root, win, mathMode = 'visible') {
       const chars = []
       const map = []
       const push = (ch, entry) => { chars.push(ch); map.push(entry) }
       const isSkipped = (el) => {
-        try { if (el.matches(SKIP_SELECTOR)) return true } catch { /* ignore invalid selector in a degraded doc */ }
+        try { if (el.matches(BASE_SKIP_SELECTOR)) return true } catch { /* ignore invalid selector in a degraded doc */ }
+        let inMathml = false
+        try { inMathml = el.closest('.katex-mathml') !== null } catch { inMathml = false }
+        if (inMathml) {
+          if (mathMode === 'visible') return true
+          if (mathMode === 'selection' && el.localName === 'annotation') return true
+          return false
+        }
+        try {
+          if (el.getAttribute('aria-hidden') === 'true' && !el.matches('.katex-html')) return true
+        } catch { /* best effort */ }
         try {
           const style = win.getComputedStyle(el)
           if (style.display === 'none' || style.visibility === 'hidden') return true
@@ -119,35 +135,50 @@ window.__ModuleLoader__.load({
     function flattenProjection(projection) {
       let text = ''
       const map = []
-      for (let i = 0; i < projection.chars.length; i++) {
-        const ch = projection.chars[i]
-        if (WORD_CHAR.test(ch)) { text += ch; map.push(i) }
+      const raw = projection.chars.join('')
+      let i = 0
+      while (i < raw.length) {
+        const codePoint = raw.codePointAt(i)
+        const ch = String.fromCodePoint(codePoint)
+        for (const normalized of ch.normalize('NFKC')) {
+          if (WORD_CHAR.test(normalized)) { text += normalized; map.push(i) }
+        }
+        i += ch.length
       }
-      return { text, map }
+      return { text, map, raw }
     }
 
     /**
      * Build a DOM Range for the quoted text inside one candidate message.
+     * KaTeX formulas appear twice in `Selection.toString()` (assistive MathML then
+     * rendered HTML), so a first visible-text match can fail. Fall back to the
+     * Selection-style projection that includes `.katex-mathml` without annotation.
      * @returns {Range | null}
      */
     function findQuoteRange(win, candidate, flatQuote) {
       const doc = win.document
-      const projection = projectText(candidate, win)
-      const flat = flattenProjection(projection)
-      const at = flat.text.indexOf(flatQuote)
-      if (at < 0) return null
-      const startEntry = projection.map[flat.map[at]]
-      const endEntry = projection.map[flat.map[at + flatQuote.length - 1]]
-      if (!startEntry || !endEntry) return null
-      try {
-        const range = doc.createRange()
-        range.setStart(startEntry.node, startEntry.offset)
-        range.setEnd(endEntry.node, endEntry.offset + 1)
-        if (flattenText(range.toString()) !== flatQuote) return null
-        return range
-      } catch {
-        return null
+      for (const mathMode of ['visible', 'selection', 'tex']) {
+        const projection = projectText(candidate, win, mathMode)
+        const flat = flattenProjection(projection)
+        const at = flat.text.indexOf(flatQuote)
+        if (at < 0) continue
+        const startEntry = projection.map[flat.map[at]]
+        const endRaw = flat.map[at + flatQuote.length - 1]
+        const endEntry = projection.map[endRaw]
+        if (!startEntry || !endEntry) continue
+        let endLength = 1
+        const endPoint = flat.raw.codePointAt(endRaw)
+        if (endPoint !== undefined && endPoint > 0xffff) endLength = 2
+        try {
+          const range = doc.createRange()
+          range.setStart(startEntry.node, startEntry.offset)
+          range.setEnd(endEntry.node, endEntry.offset + endLength)
+          // Range.toString() includes KaTeX's hidden annotation and differs from
+          // Selection.toString(), so only the visible mode can be re-validated this way.
+          if (mathMode !== 'visible' || flattenText(range.toString()) === flatQuote) return range
+        } catch { /* try the next projection */ }
       }
+      return null
     }
 
     function isInView(win, element) {
@@ -320,8 +351,14 @@ window.__ModuleLoader__.load({
       const candidateMatches = (element, flatQuote) => {
         try {
           if (element.getClientRects().length === 0) return false
-          const text = typeof element.innerText === 'string' ? element.innerText : (element.textContent || '')
-          return flattenText(text).includes(flatQuote)
+          if (typeof element.innerText === 'string' && flattenText(element.innerText).includes(flatQuote)) return true
+          const plain = element.textContent || ''
+          if (flattenText(plain).includes(flatQuote)) return true
+          // Math-heavy messages: fall back to the same projections used for range lookup.
+          for (const mathMode of ['selection', 'tex']) {
+            if (flattenProjection(projectText(element, win, mathMode)).text.includes(flatQuote)) return true
+          }
+          return false
         } catch { return false }
       }
 
